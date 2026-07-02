@@ -1,0 +1,46 @@
+# ABC Mutual AI - System & Project Requirements
+
+This file lists the software, runtime, and package environment requirements to run the ABC Mutual AI application on your local VS Code environment.
+
+## 1. System Requirements
+* Node.js: v18.x or above (v20.x recommended)
+* NPM: v9.x or above
+* Operating System: macOS, Windows 10/11, or Linux (Ubuntu/Debian)
+* IDE: Visual Studio Code or Cursor IDE
+
+## 2. VS Code Extensions (Highly Recommended)
+* Tailind CSS IntelliSense (by Tailwind Labs)
+* ES7+ React/Redux/React-Native Snippets (by dsznajder)
+* PostCSS Language Support (by CSSTools)
+* ESLint (by Microsoft)
+
+## 3. Environment Secrets (Copy from .env.example)
+* GEMINI_API_KEY: Secure Google AI Studio Key (Get one at https://aistudio.google.com/)
+* PORT: 3000 (Hardcoded Express Server route port)
+
+## 4. Key Node Package Dependencies (Auto-installed via 'npm install')
+* react: ^19.0.0
+* react-dom: ^19.0.0
+* express: ^4.21.2
+* @google/genai: ^0.1.2
+* lucide-react: ^0.469.0
+* motion: ^11.15.0
+* recharts: ^2.15.0
+* tsx: ^4.19.2
+* esbuild: ^0.24.2
+* vite: ^6.0.5
+
+## 5. Quick Launch Commands
+```bash
+# 1. Install all required packages
+npm install
+
+# 2. Boot the full-stack hot-reloading development server
+npm run dev
+
+# 3. Compile client and bundle production server
+npm run build
+
+# 4. Run the production build in node
+npm run start
+```

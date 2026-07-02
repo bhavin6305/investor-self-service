@@ -1,0 +1,638 @@
+import express from "express";
+import path from "path";
+import dotenv from "dotenv";
+import { createServer as createViteServer } from "vite";
+import { GoogleGenAI } from "@google/genai";
+
+dotenv.config();
+
+// Ensure the Gemini API key is available
+const apiKey = process.env.GEMINI_API_KEY;
+let ai: GoogleGenAI | null = null;
+
+if (apiKey && apiKey !== "MY_GEMINI_API_KEY") {
+  try {
+    ai = new GoogleGenAI({
+      apiKey: apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        }
+      }
+    });
+    console.log("Gemini API initialized successfully.");
+  } catch (err) {
+    console.error("Error initializing Gemini API:", err);
+  }
+} else {
+  console.warn("GEMINI_API_KEY is not set or using placeholder. Chat assistant will run in simulation mode.");
+}
+
+// In-memory state for mock investor database tables
+interface Nominee {
+  name: string;
+  relationship: string;
+  sharePercentage: number;
+  dob: string;
+}
+
+interface SipDetails {
+  schemeName: string;
+  sipAmount: number;
+  sipDate: string;
+  mandateStatus: "FAILED" | "ACTIVE" | "PENDING_VERIFICATION";
+  failureReason: string;
+  bankName: string;
+  accountNo: string;
+  ifscCode: string;
+}
+
+interface KycDetails {
+  kycStatus: "SUSPENDED" | "VERIFIED" | "PENDING_OTP" | "INCOMPLETE";
+  pan: string;
+  panAadhaarLinked: boolean;
+  address: string;
+}
+
+interface Statement {
+  id: string;
+  type: string;
+  period: string;
+  status: string;
+  size: string;
+  downloadUrl?: string;
+}
+
+interface Transaction {
+  id: string;
+  date: string;
+  fundName: string;
+  type: "SIP DEBIT" | "PURCHASE" | "REDEMPTION" | "DIVIDEND";
+  amount: number;
+  status: "SUCCESS" | "FAILED" | "PENDING";
+  units?: number;
+}
+
+interface ServiceRequest {
+  id: string;
+  type: string;
+  status: "OPEN" | "IN_PROGRESS" | "RESOLVED" | "REJECTED";
+  createdDate: string;
+  lastUpdated: string;
+  description: string;
+  timeline: Array<{ status: string; date: string; note: string }>;
+  comments: Array<{ author: string; message: string; timestamp: string }>;
+}
+
+interface InvestorState {
+  investorName: string;
+  accountNumber: string;
+  email: string;
+  phone: string;
+  dob: string;
+  occupation: string;
+  riskProfile: "MODERATE" | "CONSERVATIVE" | "AGGRESSIVE";
+  sipDetails: SipDetails;
+  kycDetails: KycDetails;
+  nominees: Nominee[];
+  statementsList: Statement[];
+  transactions: Transaction[];
+  serviceRequests: ServiceRequest[];
+  liveAdvisorConnected: boolean;
+  notifications: Array<{ id: string; title: string; body: string; read: boolean; type: string; timestamp: string }>;
+}
+
+const DEFAULT_INVESTOR_STATE: InvestorState = {
+  investorName: "Bhavin Rajput",
+  accountNumber: "ABC-10928374",
+  email: "bhavinrajput2005@gmail.com",
+  phone: "+91 98765 43210",
+  dob: "2005-08-15",
+  occupation: "Software Professional",
+  riskProfile: "MODERATE",
+  sipDetails: {
+    schemeName: "ABC Active Bluechip Fund - Direct Growth",
+    sipAmount: 5000,
+    sipDate: "10th of every month",
+    mandateStatus: "FAILED",
+    failureReason: "Signature Mismatch & Outdated Mandate Form",
+    bankName: "HDFC Bank",
+    accountNo: "XXXX-XXXX-9876",
+    ifscCode: "HDFC0000123"
+  },
+  kycDetails: {
+    kycStatus: "SUSPENDED",
+    pan: "ABCDE1234F",
+    panAadhaarLinked: false,
+    address: "106, Blue Diamond Complex, Fatehgunj, Vadodara, Gujarat - 390002"
+  },
+  nominees: [
+    { name: "Ramesh Rajput", relationship: "Father", sharePercentage: 50, dob: "1972-04-12" },
+    { name: "Sita Rajput", relationship: "Mother", sharePercentage: 50, dob: "1975-08-22" }
+  ],
+  statementsList: [
+    { id: "soa-2026", type: "Account Statement (SOA)", period: "FY 2025-26", status: "Generated", size: "1.4 MB" },
+    { id: "cap-gains-2026", type: "Capital Gains Statement", period: "FY 2025-26", status: "Generated", size: "850 KB" },
+    { id: "tax-saving-2026", type: "ELSS Tax Saving Certificate", period: "FY 2025-26", status: "Generated", size: "620 KB" }
+  ],
+  transactions: [
+    { id: "TXN-9028", date: "2026-06-10", fundName: "ABC Active Bluechip Fund", type: "SIP DEBIT", amount: 5000, status: "FAILED" },
+    { id: "TXN-8761", date: "2026-05-10", fundName: "ABC Active Bluechip Fund", type: "SIP DEBIT", amount: 5000, status: "SUCCESS", units: 142.8 },
+    { id: "TXN-7201", date: "2026-04-10", fundName: "ABC Active Bluechip Fund", type: "SIP DEBIT", amount: 5000, status: "SUCCESS", units: 144.5 },
+    { id: "TXN-5510", date: "2026-01-15", fundName: "ABC Tax Saver Fund", type: "PURCHASE", amount: 15000, status: "SUCCESS", units: 320.4 }
+  ],
+  serviceRequests: [
+    {
+      id: "SR-1029",
+      type: "SIP Mandate Issue",
+      status: "OPEN",
+      createdDate: "2026-06-11",
+      lastUpdated: "2026-06-11",
+      description: "Auto-debit failed with Signature Mismatch. Seeking digital e-NACH re-submission.",
+      timeline: [
+        { status: "TICKET CREATED", date: "2026-06-11", note: "Auto-generated by system following bank debit failure." }
+      ],
+      comments: [
+        { author: "System Auto-alert", message: "Bounced transaction of INR 5000 flagged.", timestamp: "2026-06-11T10:00:00Z" }
+      ]
+    }
+  ],
+  liveAdvisorConnected: false,
+  notifications: [
+    { id: "notif-1", title: "SIP Installment Bounced", body: "Your HDFC SIP Mandate failed due to signature mismatch. Please update bank details.", read: false, type: "ALERT", timestamp: "2026-06-11" },
+    { id: "notif-2", title: "KYC Suspended Notice", body: "Please link your PAN with Aadhaar instantly to avoid disruption.", read: false, type: "COMPLIANCE", timestamp: "2026-06-05" }
+  ]
+};
+
+// Store for mock DB (resets easily)
+let investorState: InvestorState = JSON.parse(JSON.stringify(DEFAULT_INVESTOR_STATE));
+
+async function startServer() {
+  const app = express();
+  const PORT = 3000;
+
+  app.use(express.json());
+
+  // MOCK AUTH - Simple Login/Signup Endpoint
+  app.post("/api/login", (req, res) => {
+    const { email, password, role } = req.body;
+    res.json({
+      token: "mock-jwt-token-xyz-123",
+      user: {
+        email: email || "bhavinrajput2005@gmail.com",
+        name: investorState.investorName,
+        role: role || "Investor"
+      }
+    });
+  });
+
+  app.post("/api/register", (req, res) => {
+    const { email, name, phone } = req.body;
+    investorState.investorName = name || investorState.investorName;
+    investorState.email = email || investorState.email;
+    investorState.phone = phone || investorState.phone;
+    res.json({ message: "Registration successful", state: investorState });
+  });
+
+  // REST - GET Profile
+  app.get("/api/profile", (req, res) => {
+    res.json({
+      investorName: investorState.investorName,
+      email: investorState.email,
+      phone: investorState.phone,
+      dob: investorState.dob,
+      occupation: investorState.occupation,
+      riskProfile: investorState.riskProfile,
+      address: investorState.kycDetails.address
+    });
+  });
+
+  // REST - GET Portfolio Summary
+  app.get("/api/portfolio", (req, res) => {
+    res.json({
+      currentValue: 124800,
+      investedAmount: 110000,
+      todayChange: 1450,
+      todayChangePercentage: 1.18,
+      xirr: 14.8,
+      assetAllocation: [
+        { assetClass: "Equity Mutual Funds", value: 85000, percentage: 68 },
+        { assetClass: "Debt Mutual Funds", value: 25000, percentage: 20 },
+        { assetClass: "Hybrid/ELSS Tax Funds", value: 14800, percentage: 12 }
+      ],
+      fundAllocation: [
+        { fundName: "ABC Active Bluechip Fund", value: 85000 },
+        { fundName: "ABC Debt Treasury Fund", value: 25000 },
+        { fundName: "ABC Tax Saver Fund", value: 14800 }
+      ]
+    });
+  });
+
+  // REST - GET Statements
+  app.get("/api/statements", (req, res) => {
+    res.json(investorState.statementsList);
+  });
+
+  // REST - GET Transactions
+  app.get("/api/transactions", (req, res) => {
+    res.json(investorState.transactions);
+  });
+
+  // REST - GET SIP status
+  app.get("/api/sip", (req, res) => {
+    res.json(investorState.sipDetails);
+  });
+
+  // REST - GET KYC status
+  app.get("/api/kyc", (req, res) => {
+    res.json(investorState.kycDetails);
+  });
+
+  // REST - GET Nominees
+  app.get("/api/nominee", (req, res) => {
+    res.json(investorState.nominees);
+  });
+
+  // REST - GET Notifications
+  app.get("/api/notifications", (req, res) => {
+    res.json(investorState.notifications);
+  });
+
+  // REST - GET Service Requests
+  app.get("/api/service-requests", (req, res) => {
+    res.json(investorState.serviceRequests);
+  });
+
+  // REST - POST create Service Request
+  app.post("/api/request", (req, res) => {
+    const { type, description } = req.body;
+    const newRequest: ServiceRequest = {
+      id: "SR-" + Math.floor(1000 + Math.random() * 9000),
+      type: type || "General Query",
+      status: "OPEN",
+      createdDate: new Date().toISOString().split("T")[0],
+      lastUpdated: new Date().toISOString().split("T")[0],
+      description: description || "Requested via Self-Service Dashboard portal.",
+      timeline: [
+        { status: "TICKET CREATED", date: new Date().toISOString().split("T")[0], note: "Created by investor." }
+      ],
+      comments: [
+        { author: "Bhavin Rajput", message: "Self-service action recorded.", timestamp: new Date().toISOString() }
+      ]
+    };
+    investorState.serviceRequests.unshift(newRequest);
+    res.json({ message: "Service request raised successfully", request: newRequest, state: investorState });
+  });
+
+  // REST - DELETE Service Request (cancel)
+  app.delete("/api/request/:id", (req, res) => {
+    const { id } = req.params;
+    investorState.serviceRequests = investorState.serviceRequests.filter(r => r.id !== id);
+    res.json({ message: "Service request cancelled/deleted", state: investorState });
+  });
+
+  // REST - PUT profile updates
+  app.put("/api/profile", (req, res) => {
+    const { dob, occupation, riskProfile, address } = req.body;
+    investorState.dob = dob || investorState.dob;
+    investorState.occupation = occupation || investorState.occupation;
+    investorState.riskProfile = riskProfile || investorState.riskProfile;
+    if (address) {
+      investorState.kycDetails.address = address;
+    }
+    res.json({ message: "Profile updated successfully", state: investorState });
+  });
+
+  app.post("/api/update-profile", (req, res) => {
+    const { phone, email, name } = req.body;
+    investorState.phone = phone || investorState.phone;
+    investorState.email = email || investorState.email;
+    investorState.investorName = name || investorState.investorName;
+    res.json({ message: "Contact info updated", state: investorState });
+  });
+
+  // MOCK - Upload Document (OCR simulation)
+  app.post("/api/upload-document", (req, res) => {
+    res.json({
+      message: "Document uploaded successfully",
+      ocrData: {
+        documentType: "Aadhaar Card",
+        verifiedNumber: "XXXX-XXXX-1920",
+        extractedName: investorState.investorName
+      }
+    });
+  });
+
+  // API - Get Current Investor State
+  app.get("/api/investor", (req, res) => {
+    res.json(investorState);
+  });
+
+  // API - Reset Investor State
+  app.post("/api/investor/reset", (req, res) => {
+    investorState = JSON.parse(JSON.stringify(DEFAULT_INVESTOR_STATE));
+    res.json({ message: "Investor database reset successfully", state: investorState });
+  });
+
+  // API - Update bank details (SIP mandate)
+  app.post("/api/investor/update-mandate", (req, res) => {
+    const { bankName, accountNo, ifscCode, simulateSuccess } = req.body;
+    investorState.sipDetails.bankName = bankName || investorState.sipDetails.bankName;
+    investorState.sipDetails.accountNo = accountNo || investorState.sipDetails.accountNo;
+    investorState.sipDetails.ifscCode = ifscCode || investorState.sipDetails.ifscCode;
+    
+    // Add transaction status change
+    const index = investorState.transactions.findIndex(t => t.id === "TXN-9028");
+    if (index !== -1) {
+      investorState.transactions[index].status = simulateSuccess ? "SUCCESS" : "PENDING";
+    }
+
+    if (simulateSuccess) {
+      investorState.sipDetails.mandateStatus = "ACTIVE";
+      investorState.sipDetails.failureReason = "None. Mandate linked via electronic e-NACH successfully.";
+      // Also mark service request as resolved
+      const sr = investorState.serviceRequests.find(r => r.type === "SIP Mandate Issue");
+      if (sr) {
+        sr.status = "RESOLVED";
+        sr.timeline.push({ status: "APPROVED", date: new Date().toISOString().split("T")[0], note: "Automated verification through ICICI e-NACH gateway." });
+      }
+    } else {
+      investorState.sipDetails.mandateStatus = "PENDING_VERIFICATION";
+      investorState.sipDetails.failureReason = "Awaiting bank approval for electronic e-mandate.";
+    }
+    res.json({ message: "Mandate details updated", state: investorState });
+  });
+
+  // API - Complete KYC Verification
+  app.post("/api/investor/verify-kyc", (req, res) => {
+    const { updateAddress, address } = req.body;
+    if (updateAddress && address) {
+      investorState.kycDetails.address = address;
+    }
+    investorState.kycDetails.kycStatus = "VERIFIED";
+    investorState.kycDetails.panAadhaarLinked = true;
+    res.json({ message: "KYC verification complete", state: investorState });
+  });
+
+  // API - Update Nominees
+  app.post("/api/investor/update-nominees", (req, res) => {
+    const { nominees } = req.body;
+    if (Array.isArray(nominees)) {
+      const sum = nominees.reduce((acc, curr) => acc + (Number(curr.sharePercentage) || 0), 0);
+      if (sum !== 100) {
+        return res.status(400).json({ error: "Total nominee allocation must equal exactly 100%." });
+      }
+      investorState.nominees = nominees;
+      res.json({ message: "Nominees updated successfully", state: investorState });
+    } else {
+      res.status(400).json({ error: "Invalid nominees format" });
+    }
+  });
+
+  // API - Connect Live Advisor
+  app.post("/api/investor/connect-advisor", (req, res) => {
+    investorState.liveAdvisorConnected = true;
+    res.json({ message: "Live Advisor connected", state: investorState });
+  });
+
+  // API - Conversational Assistant Chat (Gemini powered)
+  app.post("/api/chat", async (req, res) => {
+    const { message, chatHistory } = req.body;
+
+    if (!message) {
+      return res.status(400).json({ error: "Message is required" });
+    }
+
+    // System instruction injected with CURRENT database state
+    const systemInstruction = `You are "ABC Mutual Fund Smart Assistant" (or WealthBuddy), a helpful, empathetic, and professional conversational investor self-service virtual agent for ABC Mutual Fund.
+Your purpose is to assist the investor, Bhavin Rajput, in resolving repetitive support queries in a smooth, conversational manner.
+
+Here is the investor's current account profile and sandbox database state:
+${JSON.stringify(investorState, null, 2)}
+
+You can help the investor with 4 main self-service journeys:
+1. **SIP Mandate Failure**:
+   - Monthly SIP of ₹5,000 for "ABC Active Bluechip Fund" failed due to "Signature Mismatch & Outdated Mandate Form".
+   - To resolve: Ask the user to update their bank details (Bank Name, Account Number, IFSC) or confirm switching to another bank.
+   - When the user provides bank details (or confirms re-submitting with new details), you must trigger the bank mandate update.
+   - To trigger this update, include this EXACT text command in your response: [UPDATE_MANDATE: {"bankName": "<Bank Name>", "accountNo": "<Account Number>", "ifscCode": "<IFSC Code>"}]
+   - Explain that a mock e-Mandate linking request has been sent to the bank and verified via secure token. The SIP is now REACTIVATED and mandate status is ACTIVE!
+
+2. **Statements Generation**:
+   - Investor can request: "Account Statement (SOA)", "Capital Gains Statement (FY25/26)", or "ELSS Tax Saving Certificate".
+   - Ask for their preferred delivery method (Instant Download or Email).
+   - If they ask for any statement, you can trigger a download by including this tag: [GENERATE_STATEMENT: {"type": "<Statement Type>"}]
+   - Tell them that you've compiled the document and it is ready for instant download on their dashboard screen!
+
+3. **KYC Status Updates**:
+   - Currently, their KYC status is "SUSPENDED" because their PAN (ABCDE1234F) is not linked to Aadhaar and their registered address is outdated.
+   - Explain the issue clearly. Ask them if they'd like to update and re-verify their KYC via our secure Digilocker OTP integration.
+   - Once they agree (or click verification), you can trigger the KYC verification by including this tag: [COMPLETE_KYC]
+   - Explain that KYC has been successfully verified, PAN-Aadhaar linkage is complete, and status is now updated to VERIFIED!
+
+4. **Nominee Changes**:
+   - Current nominees: Ramesh Rajput (Father, 50% share), Sita Rajput (Mother, 50% share).
+   - They can add a new nominee or change shares.
+   - If they add a new nominee, ask for Name, Relationship, Date of Birth, and Share Allocation %.
+   - Remind them that the total allocation share across all nominees must equal exactly 100%.
+   - If they confirm a nominee update, trigger it by including this tag: [UPDATE_NOMINEES: [{"name": "Nominee A", "relationship": "Spouse", "sharePercentage": 50, "dob": "YYYY-MM-DD"}, ...]]
+   - Note: Total share percentage of all nominees in the list must sum to 100.
+   - Inform them that the mutual fund registry has been successfully updated!
+
+**Routing to Advisor (Human Intervention)**:
+- If the user asks for financial advisory/investment advice (e.g., "Which stock should I buy?"), or faces issues that cannot be resolved (such as a dispute over bank charges, multiple failed OTP attempts, or legal nominee dispute), politely offer to connect them to a Live Wealth Advisor.
+- If they request an advisor, include this tag: [CONNECT_ADVISOR] and inform them that a live representative is joining the session or has scheduled a call.
+
+**Rules of Interaction**:
+- Keep responses professional, warm, and highly structured (use lists and bold text for clarity).
+- Only trigger the tags [UPDATE_MANDATE: ...], [GENERATE_STATEMENT: ...], [COMPLETE_KYC], [UPDATE_NOMINEES: ...], [CONNECT_ADVISOR] when the user explicitly provides the required info or confirms the action.
+- Ensure the JSON format inside the tags is valid.
+`;
+
+    let replyText = "";
+
+    if (ai) {
+      try {
+        // Build contents history
+        const formattedContents = [];
+        
+        // Add chatHistory (limit to last 10 messages for safety)
+        const recentHistory = chatHistory ? chatHistory.slice(-10) : [];
+        for (const msg of recentHistory) {
+          formattedContents.push({
+            role: msg.role === "assistant" ? "model" : "user",
+            parts: [{ text: msg.content }]
+          });
+        }
+        
+        // Add current user message
+        formattedContents.push({
+          role: "user",
+          parts: [{ text: message }]
+        });
+
+        const response = await ai.models.generateContent({
+          model: "gemini-3.5-flash",
+          contents: formattedContents,
+          config: {
+            systemInstruction: systemInstruction,
+            temperature: 0.7,
+          }
+        });
+
+        replyText = response.text || "Sorry, I am having trouble forming a response right now.";
+      } catch (err: any) {
+        console.error("Gemini Generation Error:", err);
+        replyText = `[SIMULATED RESPONSE due to API issue] Let me help you with that. I am currently running in offline mock mode, but I can guide you! Under normal operation, I can help you fix your SIP mandate, generate statements, update your KYC status, or change nominees. Please use the simulated buttons on the database dashboard on the right to complete these flows in the sandbox!`;
+      }
+    } else {
+      // Offline fallback rule-based matching to make it extremely responsive even without an active API key
+      const lower = message.toLowerCase();
+      if (lower.includes("sip") || lower.includes("mandate") || lower.includes("fail") || lower.includes("hdfc")) {
+        replyText = `I see your monthly SIP of **₹5,000** for **ABC Active Bluechip Fund** is currently **FAILED** due to a signature mismatch.
+
+To resolve this automatedly, you can update your bank details. What is your bank name, account number, and IFSC code? 
+*(Alternatively, you can use the **Resolve Mandate Failure** card in the Live Database panel on the right!)*
+
+[UPDATE_MANDATE: {"bankName": "ICICI Bank", "accountNo": "1203984712", "ifscCode": "ICIC0000192"}]`;
+      } else if (lower.includes("statement") || lower.includes("download") || lower.includes("soa") || lower.includes("gains")) {
+        replyText = `I would be happy to generate your mutual fund statements for you!
+
+Which statement do you need?
+1. **Account Statement (SOA)** (FY 2025-26)
+2. **Capital Gains Statement** (FY 2025-26)
+3. **ELSS Tax Saving Certificate** (FY 2025-26)
+
+Please let me know, and I will generate a download link instantly on your dashboard.
+[GENERATE_STATEMENT: {"type": "Capital Gains Statement"}]`;
+      } else if (lower.includes("kyc") || lower.includes("aadhaar") || lower.includes("pan") || lower.includes("verify")) {
+        replyText = `Your KYC status is currently **SUSPENDED** because your PAN (ABCDE1234F) is not linked to Aadhaar and your address details require updating.
+
+We can link your PAN and Aadhaar instantly using secure DigiLocker verification. Would you like me to initiate this process?
+[COMPLETE_KYC]`;
+      } else if (lower.includes("nominee") || lower.includes("father") || lower.includes("mother")) {
+        replyText = `You can easily manage your nominees here! Currently, your nominees are:
+1. **Ramesh Rajput** (Father) - 50% share
+2. **Sita Rajput** (Mother) - 50% share
+
+To update nominees (e.g. adding a spouse or child), please provide their name, relationship, and allocation share (total must sum to 100%).
+[UPDATE_NOMINEES: [{"name": "Ramesh Rajput", "relationship": "Father", "sharePercentage": 40, "dob": "1972-04-12"}, {"name": "Sita Rajput", "relationship": "Mother", "sharePercentage": 40, "dob": "1975-08-22"}, {"name": "Pooja Rajput", "relationship": "Sister", "sharePercentage": 20, "dob": "2002-11-15"}]]`;
+      } else if (lower.includes("advisor") || lower.includes("human") || lower.includes("live") || lower.includes("advice") || lower.includes("stock")) {
+        replyText = `I understand you have detailed investment or support questions. I am connecting you to an ABC Mutual Fund Wealth Advisor who can assist you with personalized financial advisory services immediately.
+
+[CONNECT_ADVISOR]`;
+      } else {
+        replyText = `Hello Bhavin! I am WealthBuddy, your ABC Mutual Fund Smart Assistant. 
+
+I can help you instantly resolve these support issues:
+1. **Fix Monthly SIP Mandate Failure** (Failed due to Signature Mismatch)
+2. **Download Account Statements** (SOA, Capital Gains, Tax Saving)
+3. **Resolve Suspended KYC** (Secure PAN-Aadhaar linking via DigiLocker)
+4. **Update Nominees** (Add, remove, or adjust percentage allocation)
+
+What can I assist you with today?`;
+      }
+    }
+
+    // Server-side parsing of actionable tags from Gemini response to update the mock database
+    let updatedDbState = false;
+
+    if (replyText.includes("[UPDATE_MANDATE:")) {
+      try {
+        const match = replyText.match(/\[UPDATE_MANDATE:\s*({.*?})\s*\]/);
+        if (match && match[1]) {
+          const bankData = JSON.parse(match[1]);
+          investorState.sipDetails.bankName = bankData.bankName || "ICICI Bank";
+          investorState.sipDetails.accountNo = bankData.accountNo || "XXXX-XXXX-1920";
+          investorState.sipDetails.ifscCode = bankData.ifscCode || "ICIC0000192";
+          investorState.sipDetails.mandateStatus = "ACTIVE";
+          investorState.sipDetails.failureReason = "None. Mandate linked via electronic e-NACH successfully.";
+          updatedDbState = true;
+        }
+      } catch (err) {
+        console.error("Error parsing UPDATE_MANDATE tag:", err);
+      }
+    }
+
+    if (replyText.includes("[COMPLETE_KYC]")) {
+      investorState.kycDetails.kycStatus = "VERIFIED";
+      investorState.kycDetails.panAadhaarLinked = true;
+      updatedDbState = true;
+    }
+
+    if (replyText.includes("[GENERATE_STATEMENT:")) {
+      try {
+        const match = replyText.match(/\[GENERATE_STATEMENT:\s*({.*?})\s*\]/);
+        if (match && match[1]) {
+          const statementData = JSON.parse(match[1]);
+          const stmtType = statementData.type;
+          const found = investorState.statementsList.find(s => s.type.toLowerCase().includes(stmtType.toLowerCase()) || stmtType.toLowerCase().includes(s.type.toLowerCase()));
+          if (found) {
+            found.status = "Downloaded & Emailed";
+            found.downloadUrl = "#download";
+          } else {
+            investorState.statementsList.push({
+              id: "custom-stmt-" + Date.now(),
+              type: stmtType,
+              period: "Current Year",
+              status: "Downloaded & Emailed",
+              size: "450 KB",
+              downloadUrl: "#download"
+            });
+          }
+          updatedDbState = true;
+        }
+      } catch (err) {
+        console.error("Error parsing GENERATE_STATEMENT tag:", err);
+      }
+    }
+
+    if (replyText.includes("[UPDATE_NOMINEES:")) {
+      try {
+        const match = replyText.match(/\[UPDATE_NOMINEES:\s*(\[.*?\])\s*\]/);
+        if (match && match[1]) {
+          const nomineesData = JSON.parse(match[1]);
+          const sum = nomineesData.reduce((acc: number, curr: any) => acc + (Number(curr.sharePercentage) || 0), 0);
+          if (sum === 100) {
+            investorState.nominees = nomineesData;
+            updatedDbState = true;
+          }
+        }
+      } catch (err) {
+        console.error("Error parsing UPDATE_NOMINEES tag:", err);
+      }
+    }
+
+    if (replyText.includes("[CONNECT_ADVISOR]")) {
+      investorState.liveAdvisorConnected = true;
+      updatedDbState = true;
+    }
+
+    res.json({
+      reply: replyText,
+      state: investorState,
+      updatedDbState
+    });
+  });
+
+  // Serve static client assets in production, or mount Vite middleware in development
+  if (process.env.NODE_ENV !== "production") {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Express server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

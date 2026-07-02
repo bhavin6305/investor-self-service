@@ -1,0 +1,6 @@
+{
+  "name": "Investor Self-Service Platform",
+  "description": "An interactive, AI-driven self-service portal for ABC Mutual Fund investors to resolve SIP mandate failures, download statements, update KYC, and manage nominees.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
